@@ -1,0 +1,552 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CollegeBase</title>
+<style>
+*{box-sizing:border-box}
+:root{
+--bg:#080b09;
+--card:#121a15;
+--green:#39ff88;
+--muted:#99aa9f;
+--border:#263c2e;
+}
+body{margin:0;background:var(--bg);color:white;font-family:Arial,sans-serif}
+header{padding:20px;background:#101711;border-bottom:1px solid var(--border);position:sticky;top:0;z-index:10}
+.logo{font-size:28px;font-weight:900;cursor:pointer}
+.green,.logo span{color:var(--green)}
+nav{display:flex;gap:8px;margin-top:15px;overflow:auto}
+button,input,select{font:inherit;background:#17251c;color:white;border:1px solid var(--border);padding:12px;border-radius:8px}
+button{cursor:pointer}
+button:hover{background:var(--green);color:black}
+button:disabled{opacity:.4}
+main{max-width:1300px;margin:auto;padding:16px}
+.hero{padding:32px 20px;background:linear-gradient(130deg,#163c24,#101711);border:1px solid var(--border);border-radius:16px}
+.hero h1{font-size:36px;margin:10px 0}
+.muted{color:var(--muted);font-size:14px;line-height:1.6}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:18px 0}
+.stat{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px 5px;text-align:center}
+.stat strong{display:block;color:var(--green);font-size:25px}
+.controls{display:grid;gap:10px;margin:20px 0}
+input,select{width:100%;min-width:0}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:14px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:13px;padding:20px;cursor:pointer;position:relative}
+.card:hover{border-color:var(--green)}
+.card h3{margin:12px 0}
+.schoolLogo{width:65px;height:65px;border-radius:12px;background:#20382a;display:flex;align-items:center;justify-content:center;font-size:30px;font-weight:bold;color:var(--green);overflow:hidden}
+.schoolLogo img{width:100%;height:100%;object-fit:contain}
+.star{position:absolute;right:10px;top:10px;padding:7px 10px}
+.panel{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:18px;margin:16px 0}
+.detailRow{display:flex;justify-content:space-between;gap:15px;padding:15px 0;border-bottom:1px solid var(--border)}
+.detailRow:last-child{border:0}
+.detailRow span:first-child{color:var(--muted)}
+.detailRow span:last-child{text-align:right;overflow-wrap:anywhere}
+.pagination{display:flex;justify-content:center;align-items:center;gap:12px;margin:25px 0}
+.photo{height:260px;background:#20382a;border-radius:13px;display:flex;align-items:center;justify-content:center;font-size:60px;overflow:hidden}
+.photo img{width:100%;height:100%;object-fit:cover}
+a{color:var(--green);overflow-wrap:anywhere}
+footer{text-align:center;padding:30px;color:var(--muted);font-size:13px}
+#status{padding:12px;background:var(--card);border-radius:8px;color:var(--muted);font-size:13px;margin-bottom:15px}
+@media(max-width:500px){
+.grid{grid-template-columns:1fr}
+.hero h1{font-size:29px}
+.stat strong{font-size:21px}
+}
+</style>
+</head>
+<body>
+
+<header>
+<div class="logo" onclick="go('home')">
+🎓 College<span>Base</span>
+</div>
+<nav>
+<button onclick="go('home')">Explore</button>
+<button onclick="go('states')">States</button>
+<button onclick="go('favorites')">Favorites</button>
+</nav>
+</header>
+
+<main>
+<div id="status">Loading US colleges...</div>
+<div id="app"></div>
+</main>
+
+<footer>
+CollegeBase • United States College Directory
+<br><br>
+Institution directory: Hipo university dataset.
+<br>
+Additional descriptions: Wikipedia.
+<br>
+Coverage and information may be incomplete.
+</footer>
+
+<script>
+const app=document.getElementById("app");
+const statusBox=document.getElementById("status");
+
+let colleges=[];
+let index=new Map();
+let search="";
+let state="All";
+let page=1;
+const pageSize=30;
+
+let favorites=[];
+try{
+favorites=JSON.parse(localStorage.getItem("cbFavorites")||"[]");
+}catch{}
+
+function esc(v){
+return String(v??"").replace(/[&<>"']/g,c=>({
+"&":"&amp;",
+"<":"&lt;",
+">":"&gt;",
+'"':"&quot;",
+"'":"&#39;"
+}[c]));
+}
+
+function safeUrl(v){
+try{
+const u=new URL(v);
+return ["https:","http:"].includes(u.protocol)?u.href:"";
+}catch{return ""}
+}
+
+function go(route){
+if(location.hash==="#"+route)render();
+else location.hash=route;
+}
+
+function openCollege(id){
+go("college/"+encodeURIComponent(id));
+}
+
+function toggleFavorite(id,event){
+if(event)event.stopPropagation();
+if(favorites.includes(id)){
+favorites=favorites.filter(x=>x!==id);
+}else{
+favorites.push(id);
+}
+try{
+localStorage.setItem("cbFavorites",JSON.stringify(favorites));
+}catch{}
+render();
+}
+
+async function loadColleges(){
+try{
+const response=await fetch(
+"https://raw.githubusercontent.com/Hipo/university-domains-list/master/world_universities_and_domains.json"
+);
+
+if(!response.ok)throw new Error("Download failed");
+
+const data=await response.json();
+
+const seen=new Set();
+
+colleges=data
+.filter(c=>c.alpha_two_code==="US")
+.filter(c=>{
+const key=c.name.toLowerCase().trim();
+if(seen.has(key))return false;
+seen.add(key);
+return true;
+})
+.map(c=>({
+id:c.name,
+name:c.name,
+state:c["state-province"]||"",
+country:"United States",
+domains:c.domains||[],
+website:safeUrl(c.web_pages?.[0]),
+type:"Higher education institution"
+}))
+.sort((a,b)=>a.name.localeCompare(b.name));
+
+index=new Map(colleges.map(c=>[c.id,c]));
+
+statusBox.textContent=
+"● "+colleges.length.toLocaleString()+" US institutions loaded";
+
+render();
+
+}catch(error){
+statusBox.textContent="College database could not load.";
+app.innerHTML=`
+<div class="panel">
+<h2>Download unavailable</h2>
+<p>Check your internet connection and try again.</p>
+<button onclick="loadColleges()">Retry</button>
+</div>`;
+}
+}
+
+function initials(name){
+return name.split(/\s+/)
+.filter(w=>!["of","the","and","at"].includes(w.toLowerCase()))
+.slice(0,3)
+.map(w=>w[0]).join("");
+}
+
+function card(c){
+const id=encodeURIComponent(c.id).replaceAll("'","%27");
+
+return `
+<article class="card"
+onclick="openCollege(decodeURIComponent('${id}'))">
+
+<button class="star"
+onclick="toggleFavorite(decodeURIComponent('${id}'),event)">
+${favorites.includes(c.id)?"★":"☆"}
+</button>
+
+<div class="schoolLogo">
+${esc(initials(c.name))}
+</div>
+
+<h3>${esc(c.name)}</h3>
+
+<div class="muted">
+${esc(c.state||"United States")}
+</div>
+
+<div class="muted">
+${esc(c.domains[0]||"")}
+</div>
+
+<p class="green">View college profile</p>
+</article>`;
+}
+
+function getStates(){
+return [...new Set(colleges.map(c=>c.state).filter(Boolean))]
+.sort();
+}
+
+function home(){
+app.innerHTML=`
+
+<section class="hero">
+<div class="green">THE US COLLEGE DATABASE</div>
+<h1>Every college.<br>
+<span class="green">One database.</span></h1>
+<p class="muted">
+Discover colleges and universities across the United States.
+</p>
+</section>
+
+<div class="stats">
+<div class="stat">
+<strong>${colleges.length.toLocaleString()}</strong>
+<small>Colleges</small>
+</div>
+<div class="stat">
+<strong>${getStates().length}</strong>
+<small>State categories</small>
+</div>
+<div class="stat">
+<strong>${favorites.length}</strong>
+<small>Favorites</small>
+</div>
+</div>
+
+<div class="controls">
+
+<input type="search"
+placeholder="Search colleges..."
+value="${esc(search)}"
+oninput="search=this.value;page=1;showGrid()">
+
+<select onchange="state=this.value;page=1;showGrid()">
+<option value="All">All states</option>
+${getStates().map(s=>`
+<option value="${esc(s)}"
+${state===s?"selected":""}>
+${esc(s)}
+</option>`).join("")}
+</select>
+
+<button onclick="search='';state='All';page=1;home()">
+Reset filters
+</button>
+
+</div>
+
+<div id="results"></div>`;
+
+showGrid();
+}
+
+function showGrid(){
+const q=search.toLowerCase().trim();
+
+const list=colleges.filter(c=>
+[c.name,c.state,...c.domains]
+.join(" ").toLowerCase().includes(q)&&
+(state==="All"||c.state===state)
+);
+
+const total=Math.max(1,Math.ceil(list.length/pageSize));
+page=Math.max(1,Math.min(page,total));
+
+document.getElementById("results").innerHTML=`
+
+<p class="muted">
+${list.length.toLocaleString()} colleges found
+</p>
+
+<div class="grid">
+${list.slice((page-1)*pageSize,page*pageSize)
+.map(card).join("")||"No matching colleges."}
+</div>
+
+<div class="pagination">
+<button onclick="changePage(-1)"
+${page===1?"disabled":""}>Previous</button>
+
+<span>${page} / ${total}</span>
+
+<button onclick="changePage(1)"
+${page===total?"disabled":""}>Next</button>
+</div>`;
+}
+
+function changePage(n){
+page+=n;
+showGrid();
+window.scrollTo(0,0);
+}
+
+function rows(items){
+return items.map(([label,value])=>`
+<div class="detailRow">
+<span>${esc(label)}</span>
+<span>${esc(value||"Not available")}</span>
+</div>`).join("");
+}
+
+async function loadWikipedia(c){
+const target=document.getElementById("wikiInfo");
+if(!target)return;
+
+try{
+const response=await fetch(
+"https://en.wikipedia.org/api/rest_v1/page/summary/"+
+encodeURIComponent(c.name.replaceAll(" ","_"))
+);
+
+if(!response.ok)throw new Error();
+
+const data=await response.json();
+
+if(data.type==="disambiguation")throw new Error();
+
+if(!target.isConnected)return;
+
+const image=safeUrl(data.originalimage?.source||
+data.thumbnail?.source);
+
+const article=safeUrl(data.content_urls?.desktop?.page);
+
+target.innerHTML=`
+
+${image?`
+<div class="photo">
+<img src="${esc(image)}" alt="${esc(c.name)}"
+onerror="this.remove()">
+</div>`:""}
+
+<div class="panel">
+<h2>About the college</h2>
+<p class="muted">
+${esc(data.extract||"Description unavailable")}
+</p>
+
+${article?`
+<a href="${esc(article)}"
+target="_blank" rel="noopener">
+Wikipedia source
+</a>`:""}
+</div>`;
+
+}catch{
+if(target.isConnected){
+target.innerHTML=`
+<p class="muted">
+Additional college information unavailable.
+</p>`;
+}
+}
+}
+
+function details(id){
+const c=index.get(id);
+
+if(!c){
+app.innerHTML="<h2>College not found</h2>";
+return;
+}
+
+const encoded=encodeURIComponent(id).replaceAll("'","%27");
+
+app.innerHTML=`
+
+<button onclick="go('home')">← All colleges</button>
+
+<h1>${esc(c.name)}</h1>
+
+<p class="muted">
+${esc(c.state||"United States")}
+</p>
+
+<button onclick="toggleFavorite(decodeURIComponent('${encoded}'))">
+${favorites.includes(id)?"★ Favorited":"☆ Add favorite"}
+</button>
+
+<div id="wikiInfo">
+<p class="muted">Loading additional information...</p>
+</div>
+
+<h2>College information</h2>
+
+<div class="panel">
+${rows([
+["Institution",c.name],
+["State",c.state],
+["Country",c.country],
+["Institution category",c.type],
+["Domains",c.domains.join(", ")]
+])}
+</div>
+
+<h2>Athletics</h2>
+
+<div class="panel">
+${rows([
+["Team name",c.team],
+["Mascot",c.mascot],
+["Athletic association",c.association],
+["Division",c.division],
+["Conference",c.conference],
+["School colors",c.colors],
+["Football stadium",c.stadium],
+["Basketball arena",c.arena]
+])}
+
+<p class="muted">
+Athletic information will be added in a future database update.
+</p>
+</div>
+
+<h2>Academic information</h2>
+
+<div class="panel">
+${rows([
+["Founded",c.founded],
+["Enrollment",c.enrollment],
+["Public or private",c.control],
+["Acceptance rate",c.acceptance]
+])}
+</div>
+
+${c.website?`
+<div class="panel">
+<h2>Official website</h2>
+<a href="${esc(c.website)}"
+target="_blank" rel="noopener">
+${esc(c.website)}
+</a>
+</div>`:""}
+
+<div class="panel">
+<h2>Related database</h2>
+<a href="https://kingston18443.github.io/StadiumBase/">
+Explore StadiumBase
+</a>
+</div>`;
+
+loadWikipedia(c);
+}
+
+function states(){
+const counts=new Map();
+
+for(const c of colleges){
+if(c.state){
+counts.set(c.state,(counts.get(c.state)||0)+1);
+}
+}
+
+app.innerHTML=`
+
+<h1>Colleges by State</h1>
+
+<div class="grid">
+${[...counts.entries()]
+.sort((a,b)=>a[0].localeCompare(b[0]))
+.map(([name,count])=>`
+<div class="card"
+data-state="${esc(name)}"
+onclick="selectState(this.dataset.state)">
+<h3>${esc(name)}</h3>
+<div class="green">${count} colleges</div>
+</div>`).join("")}
+</div>
+
+<p class="muted">
+Institutions without state information remain searchable
+in the main directory.
+</p>`;
+}
+
+function selectState(name){
+state=name;
+search="";
+page=1;
+go("home");
+}
+
+function saved(){
+const list=colleges.filter(c=>favorites.includes(c.id));
+
+app.innerHTML=`
+
+<h1>Favorite Colleges</h1>
+
+<p class="muted">${list.length} saved colleges</p>
+
+<div class="grid">
+${list.map(card).join("")||"No favorites yet."}
+</div>`;
+}
+
+function render(){
+const route=location.hash.slice(1);
+
+if(route.startsWith("college/")){
+details(decodeURIComponent(route.slice(8)));
+}else if(route==="states"){
+states();
+}else if(route==="favorites"){
+saved();
+}else{
+home();
+}
+}
+
+window.addEventListener("hashchange",()=>{
+render();
+window.scrollTo(0,0);
+});
+
+loadColleges();
+</script>
+</body>
+</html>
