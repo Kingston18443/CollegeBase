@@ -1,0 +1,331 @@
+
+name: CollegeBase Complete Upgrade
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - run: pip install requests
+
+      - name: Upgrade college database
+        run: |
+          python <<'PY'
+          import requests
+          import json
+          import time
+          import re
+          from urllib.parse import quote
+
+          session = requests.Session()
+          session.headers.update({
+              "User-Agent": "CollegeBase/3.0 (https://github.com/Kingston18443/CollegeBase)"
+          })
+
+          with open("colleges.json", encoding="utf-8") as f:
+              colleges = json.load(f)
+
+          def get(url, params=None):
+              for attempt in range(3):
+                  try:
+                      r = session.get(url, params=params, timeout=90)
+                      r.raise_for_status()
+                      return r.json()
+                  except Exception as e:
+                      print(e, flush=True)
+                      time.sleep(5 * (attempt + 1))
+              return None
+
+          def norm(value):
+              return re.sub(r"[^a-z0-9]", "", str(value or "").lower())
+
+          by_id = {str(c["id"]): c for c in colleges}
+          by_name = {}
+
+          for c in colleges:
+              by_name.setdefault(norm(c["name"]), []).append(c)
+
+          query = """
+          SELECT DISTINCT ?school ?unitid WHERE {
+            ?school wdt:P1771 ?unitid.
+          }
+          """
+
+          data = get(
+              "https://query.wikidata.org/sparql",
+              {"query": query, "format": "json"}
+          )
+
+          matched = {}
+
+          if data:
+              for row in data["results"]["bindings"]:
+                  uid = row["unitid"]["value"]
+                  qid = row["school"]["value"].split("/")[-1]
+
+                  if uid in by_id:
+                      matched[qid] = by_id[uid]
+                      by_id[uid]["qid"] = qid
+
+          print("Matched colleges:", len(matched), flush=True)
+
+          fields = {
+              "P571": "founded",
+              "P154": "logo",
+              "P18": "image",
+              "P822": "mascot",
+              "P6364": "colors",
+              "P112": "founder",
+              "P463": "memberships",
+              "P1448": "officialName",
+              "P2196": "reportedEnrollment"
+          }
+
+          def entities(ids, props):
+              if not ids:
+                  return {}
+
+              data = get(
+                  "https://www.wikidata.org/w/api.php",
+                  {
+                      "action": "wbgetentities",
+                      "ids": "|".join(ids),
+                      "props": props,
+                      "languages": "en",
+                      "sitefilter": "enwiki",
+                      "format": "json"
+                  }
+              )
+
+              return data.get("entities", {}) if data else {}
+
+          def claims(entity, prop):
+              items = [
+                  x for x in entity.get("claims", {}).get(prop, [])
+                  if x.get("rank") != "deprecated"
+              ]
+
+              preferred = [
+                  x for x in items if x.get("rank") == "preferred"
+              ]
+
+              return [
+                  x["mainsnak"]["datavalue"]["value"]
+                  for x in preferred or items
+                  if "datavalue" in x.get("mainsnak", {})
+              ]
+
+          labels = {}
+
+          def convert(v, prop):
+              if isinstance(v, str):
+                  if prop in ["P154", "P18"]:
+                      return "https://commons.wikimedia.org/wiki/Special:FilePath/" + quote(v) + "?width=800"
+                  return v
+
+              if isinstance(v, dict):
+                  if "id" in v:
+                      return labels.get(v["id"], "")
+                  if "time" in v:
+                      return v["time"].lstrip("+").split("T")[0]
+                  if "amount" in v:
+                      return v["amount"].lstrip("+")
+                  if "text" in v:
+                      return v["text"]
+
+              return ""
+
+          ids = list(matched)
+          enriched = 0
+
+          for start in range(0, len(ids), 50):
+              result = entities(
+                  ids[start:start+50],
+                  "labels|claims|descriptions|sitelinks|aliases"
+              )
+
+              related = set()
+
+              for entity in result.values():
+                  for prop in fields:
+                      for v in claims(entity, prop):
+                          if isinstance(v, dict) and "id" in v:
+                              related.add(v["id"])
+
+              missing = sorted(related - set(labels))
+
+              for i in range(0, len(missing), 50):
+                  batch = entities(missing[i:i+50], "labels")
+
+                  for qid, entity in batch.items():
+                      labels[qid] = entity.get("labels", {}).get("en", {}).get("value", "")
+
+              for qid, entity in result.items():
+                  if qid not in matched or "missing" in entity:
+                      continue
+
+                  c = matched[qid]
+
+                  description = entity.get("descriptions", {}).get("en", {}).get("value")
+
+                  if description:
+                      c["description"] = description
+
+                  wiki = entity.get("sitelinks", {}).get("enwiki", {}).get("title")
+
+                  if wiki:
+                      c["wiki"] = wiki
+
+                  aliases = entity.get("aliases", {}).get("en", [])
+
+                  if aliases:
+                      c["alternateNames"] = " / ".join(a["value"] for a in aliases)
+
+                  for prop, field in fields.items():
+                      values = [
+                          convert(v, prop)
+                          for v in claims(entity, prop)
+                      ]
+
+                      values = list(dict.fromkeys(v for v in values if v))
+
+                      if values:
+                          c[field] = values[0] if field in ["logo", "image", "founded"] else " / ".join(values)
+
+                  enriched += 1
+
+              print("Enriched:", enriched, "/", len(ids), flush=True)
+              time.sleep(1)
+
+          sports = [
+              ("football", "college-football", "Football"),
+              ("basketball", "mens-college-basketball", "Men's basketball"),
+              ("basketball", "womens-college-basketball", "Women's basketball"),
+              ("baseball", "college-baseball", "Baseball"),
+              ("softball", "college-softball", "Softball"),
+              ("hockey", "mens-college-hockey", "Men's hockey"),
+              ("hockey", "womens-college-hockey", "Women's hockey"),
+              ("soccer", "mens-college-soccer", "Men's soccer"),
+              ("soccer", "womens-college-soccer", "Women's soccer")
+          ]
+
+          athletic_matches = set()
+
+          for sport, league, label in sports:
+              url = "https://site.api.espn.com/apis/site/v2/sports/" + sport + "/" + league + "/teams"
+
+              data = get(url, {"limit": 1000})
+
+              if not data:
+                  continue
+
+              for s in data.get("sports", []):
+                  for l in s.get("leagues", []):
+                      for entry in l.get("teams", []):
+                          t = entry.get("team", {})
+                          candidates = set()
+
+                          for field in ["location", "shortDisplayName"]:
+                              for c in by_name.get(norm(t.get(field)), []):
+                                  candidates.add(str(c["id"]))
+
+                          if len(candidates) != 1:
+                              continue
+
+                          c = by_id[next(iter(candidates))]
+                          athletic_matches.add(str(c["id"]))
+
+                          if t.get("displayName"):
+                              c["team"] = t["displayName"]
+
+                          if t.get("name"):
+                              c["nickname"] = t["name"]
+
+                          if t.get("color"):
+                              c["primaryColor"] = "#" + t["color"].lstrip("#")
+
+                          if t.get("alternateColor"):
+                              c["secondaryColor"] = "#" + t["alternateColor"].lstrip("#")
+
+                          logos = t.get("logos", [])
+
+                          if logos and logos[0].get("href"):
+                              c["athleticLogo"] = logos[0]["href"]
+
+                          c.setdefault("sports", [])
+
+                          if label not in c["sports"]:
+                              c["sports"].append(label)
+
+                          c.setdefault("espnTeams", {})
+                          c["espnTeams"][label] = t.get("id")
+
+              print("Imported:", label, flush=True)
+              time.sleep(2)
+
+          stadiums = get(
+              "https://raw.githubusercontent.com/Kingston18443/StadiumBase/main/stadiums.json"
+          )
+
+          team_index = {}
+
+          for c in colleges:
+              if c.get("team"):
+                  team_index.setdefault(norm(c["team"]), []).append(c)
+
+          if isinstance(stadiums, list):
+              for venue in stadiums:
+                  for team in str(venue.get("team") or "").split(" / "):
+                      matches = team_index.get(norm(team), [])
+
+                      if len(matches) != 1:
+                          continue
+
+                      c = matches[0]
+
+                      facility = {
+                          "name": venue.get("name"),
+                          "capacity": venue.get("capacity"),
+                          "sport": venue.get("sport"),
+                          "id": venue.get("id")
+                      }
+
+                      c.setdefault("facilities", [])
+
+                      if facility not in c["facilities"]:
+                          c["facilities"].append(facility)
+
+          if enriched == 0 and not athletic_matches:
+              raise RuntimeError("No enrichment data imported")
+
+          colleges.sort(key=lambda c: c["name"].lower())
+
+          with open("colleges.json", "w", encoding="utf-8") as f:
+              json.dump(colleges, f, ensure_ascii=False, indent=2, allow_nan=False)
+
+          print("TOTAL COLLEGES:", len(colleges))
+          print("ENRICHED:", enriched)
+          print("ATHLETICS MATCHED:", len(athletic_matches))
+          PY
+
+      - name: Save upgraded database
+        run: |
+          git config user.name "CollegeBase Bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add colleges.json
+          git diff --cached --quiet || git commit -m "Upgrade CollegeBase database"
+          git push
+          
