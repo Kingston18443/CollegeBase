@@ -546,7 +546,81 @@ render();
 window.scrollTo(0,0);
 });
 
+
+async function loadExpandedDatabase(){
+try{
+const response=await fetch("./colleges.json",{cache:"no-cache"});
+if(!response.ok)throw new Error("Database unavailable");
+
+const data=await response.json();
+
+if(!Array.isArray(data)||!data.length){
+throw new Error("Invalid database");
+}
+
+colleges=data.map(c=>({
+...c,
+id:String(c.id),
+domains:c.website?[new URL(c.website).hostname]:[],
+type:c.degree||"Higher education institution"
+}));
+
+colleges.sort((a,b)=>a.name.localeCompare(b.name));
+
+index=new Map(colleges.map(c=>[c.id,c]));
+
+statusBox.textContent=
+"CollegeBase 2.0 • "+
+colleges.length.toLocaleString()+
+" US colleges loaded";
+
+render();
+
+}catch(error){
+console.error(error);
 loadColleges();
+}
+}
+
+
+async function loadExpandedDatabase(){
+try{
+const response=await fetch("./colleges.json",{cache:"no-cache"});
+if(!response.ok)throw new Error("Database unavailable");
+
+const data=await response.json();
+
+if(!Array.isArray(data)||!data.length){
+throw new Error("Invalid database");
+}
+
+colleges=data.map(c=>({
+...c,
+id:String(c.id),
+domains:c.website?[new URL(c.website).hostname]:[],
+type:c.degree||"Higher education institution"
+}));
+
+colleges.sort((a,b)=>a.name.localeCompare(b.name));
+
+index=new Map(colleges.map(c=>[c.id,c]));
+
+statusBox.textContent=
+"CollegeBase 2.0 • "+
+colleges.length.toLocaleString()+
+" US colleges loaded";
+
+render();
+
+}catch(error){
+console.error(error);
+loadColleges();
+}
+}
+
+loadExpandedDatabase();
 </script>
 </body>
 </html>
+
+
